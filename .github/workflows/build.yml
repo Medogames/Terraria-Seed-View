@@ -51,11 +51,34 @@ jobs:
           test -d "$SDK_ROOT/platforms/android-35"
           test -x "$SDK_ROOT/build-tools/35.0.0/aapt"
 
+      - name: Locate Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          # If the project was uploaded as a zip, extract it first.
+          for z in ./*.zip; do
+            if unzip -l "$z" | grep -qE 'settings\.gradle(\.kts)?$'; then
+              mkdir -p source
+              unzip -q -o "$z" -d source
+            fi
+          done
+          SETTINGS="$(find . -type f \( -name settings.gradle.kts -o -name settings.gradle \) -not -path './.git/*' -print | awk '{print length, $0}' | sort -n | head -n 1 | cut -d' ' -f2- || true)"
+          if [ -z "$SETTINGS" ]; then
+            echo "No settings.gradle(.kts) found in the repository. Upload the whole project (app/, settings.gradle.kts, build.gradle.kts, ...)."
+            find . -maxdepth 3 -not -path './.git/*' | head -100
+            exit 1
+          fi
+          PROJECT_DIR="$(cd "$(dirname "$SETTINGS")" && pwd)"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project directory: $PROJECT_DIR"
+
       - name: Build release APK
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.android"
+          cd "$PROJECT_DIR"
           gradle --no-daemon --stacktrace assembleRelease
 
       - name: Verify APK and signing certificate
@@ -63,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          APK="$(find app/build/outputs/apk/release -type f -name '*.apk' -print -quit)"
+          APK="$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name '*.apk' -print -quit)"
           test -n "$APK"
           "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
           ls -lh "$APK"
@@ -72,7 +95,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: TerrariaViewer-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -82,7 +105,7 @@ jobs:
         with:
           name: TerrariaViewer-build-reports
           path: |
-            app/build/reports/
-            app/build/outputs/logs/
+            ${{ env.PROJECT_DIR }}/app/build/reports/
+            ${{ env.PROJECT_DIR }}/app/build/outputs/logs/
           if-no-files-found: ignore
           retention-days: 7
